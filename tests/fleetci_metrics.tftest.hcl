@@ -20,9 +20,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -66,7 +63,7 @@ run "an_unnamed_class_is_named_after_its_size" {
   }
 
   assert {
-    condition     = strcontains(aws_instance.runner_manager.user_data, "default_class = \"4vcpu-8gb\"")
+    condition     = strcontains(base64decode(aws_launch_template.runner_manager.user_data), "default_class = \"4vcpu-8gb\"")
     error_message = "fleetci.toml names the derived class as the default."
   }
 }
@@ -113,7 +110,7 @@ run "an_unnamed_class_cant_take_an_extra_class_name" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "without_metrics_fleetci_serves_none_and_nothing_ships" {
@@ -124,17 +121,17 @@ run "without_metrics_fleetci_serves_none_and_nothing_ships" {
   }
 
   assert {
-    condition     = strcontains(aws_instance.runner_manager.user_data, "usage_file = \"/var/lib/fleetci/amd64/usage.jsonl\"")
+    condition     = strcontains(base64decode(aws_launch_template.runner_manager.user_data), "usage_file = \"/var/lib/fleetci/amd64/usage.jsonl\"")
     error_message = "Every fleetci runner keeps its jobs' usage in a file of its own."
   }
 
   assert {
-    condition     = !strcontains(aws_instance.runner_manager.user_data, "metrics_listen") && !strcontains(aws_instance.runner_manager.user_data, "prometheus")
+    condition     = !strcontains(base64decode(aws_launch_template.runner_manager.user_data), "metrics_listen") && !strcontains(base64decode(aws_launch_template.runner_manager.user_data), "prometheus")
     error_message = "Without runner_manager.metrics, fleetci serves no metrics and no Prometheus is installed."
   }
 
   assert {
-    condition     = strcontains(aws_instance.runner_manager.user_data, "listen_address = \"\"")
+    condition     = strcontains(base64decode(aws_launch_template.runner_manager.user_data), "listen_address = \"\"")
     error_message = "gitlab-runner's listen address stays as set."
   }
 
@@ -144,7 +141,7 @@ run "without_metrics_fleetci_serves_none_and_nothing_ships" {
   }
 
   assert {
-    condition     = !strcontains(aws_instance.runner_manager.user_data, ".reclaim]")
+    condition     = !strcontains(base64decode(aws_launch_template.runner_manager.user_data), ".reclaim]")
     error_message = "fleetci's own reclaim defaults are left alone."
   }
 }
@@ -167,7 +164,7 @@ run "metrics_ship_gitlab_runner_and_fleetci_to_amp" {
   }
 
   assert {
-    condition     = strcontains(aws_instance.runner_manager.user_data, "metrics_listen = \"127.0.0.1:9483\"") && strcontains(aws_instance.runner_manager.user_data, "listen_address = \"127.0.0.1:9252\"")
+    condition     = strcontains(base64decode(aws_launch_template.runner_manager.user_data), "metrics_listen = \"127.0.0.1:9483\"") && strcontains(base64decode(aws_launch_template.runner_manager.user_data), "listen_address = \"127.0.0.1:9252\"")
     error_message = "fleetci and gitlab-runner serve their metrics on 127.0.0.1."
   }
 
@@ -177,14 +174,14 @@ run "metrics_ship_gitlab_runner_and_fleetci_to_amp" {
       "sha256sum -c",
       "--agent",
       "systemctl enable --now prometheus-agent",
-    ] : strcontains(aws_instance.runner_manager.user_data, s)])
+    ] : strcontains(base64decode(aws_launch_template.runner_manager.user_data), s)])
     error_message = "The Manager installs a checked Prometheus release and runs it in agent mode."
   }
 
   assert {
     condition = (
       yamldecode(local.prometheus_agent.config).remote_write[0].sigv4.region == "us-west-2" &&
-      yamldecode(local.prometheus_agent.config).global.external_labels == { runner_manager = "gitlab-runner-manager-test", environment = "ci" } &&
+      yamldecode(local.prometheus_agent.config).global.external_labels == { runner_manager = "gitlab-runner-manager-test", runner_manager_color = "__RUNNER_COLOR__", environment = "ci" } &&
       [for c in yamldecode(local.prometheus_agent.config).scrape_configs : c.job_name] == ["gitlab-runner", "prometheus-agent", "fleetci"] &&
       yamldecode(local.prometheus_agent.config).scrape_configs[2].static_configs == [{ targets = ["127.0.0.1:9483"], labels = { runner = "runner-amd64" } }]
     )
@@ -240,7 +237,7 @@ run "reclaim_settings_reach_every_class" {
 
   assert {
     condition = alltrue([for c in ["4vcpu-8gb", "8vcpu-16gb"] :
-      strcontains(aws_instance.runner_manager.user_data, "[classes.${c}.reclaim]\nwatch = true\nrebalance = true")
+      strcontains(base64decode(aws_launch_template.runner_manager.user_data), "[classes.${c}.reclaim]\nwatch = true\nrebalance = true")
     ])
     error_message = "reclaim is written for each of the runner's classes."
   }

@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -63,8 +60,8 @@ run "runners_use_the_module_subnets_by_default" {
   }
 
   assert {
-    condition     = aws_instance.runner_manager.subnet_id == "subnet-private-a"
-    error_message = "The Manager stays in the first of aws_subnet_ids."
+    condition     = aws_autoscaling_group.runner_manager.vpc_zone_identifier == toset(["subnet-private-a", "subnet-private-b"])
+    error_message = "The Manager may run in any of aws_subnet_ids."
   }
 }
 
@@ -91,7 +88,7 @@ run "an_architecture_launches_into_its_own_subnets" {
   }
 
   assert {
-    condition     = aws_instance.runner_manager.subnet_id == "subnet-private-a"
+    condition     = aws_autoscaling_group.runner_manager.vpc_zone_identifier == toset(["subnet-private-a", "subnet-private-b"])
     error_message = "The Manager does not move with the runners."
   }
 }

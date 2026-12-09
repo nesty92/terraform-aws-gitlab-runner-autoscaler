@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -44,7 +41,7 @@ run "without_fleetci_nothing_changes" {
   command = apply
 
   assert {
-    condition     = output.fleetci == null && keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64"]
+    condition     = output.fleetci == null && keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64", "amd64/green"]
     error_message = "Without fleetci there is no fleetci output and no class group."
   }
 
@@ -114,7 +111,7 @@ run "fleetci_changes_only_the_pools_plugin" {
   }
 
   assert {
-    condition     = keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64", "ci", "ci-8vcpu-16gb-arm"]
+    condition     = keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64", "amd64/green", "ci", "ci-8vcpu-16gb-arm", "ci-8vcpu-16gb-arm/green", "ci/green"]
     error_message = "The pool keeps its group as its own class; each extra class gets one more."
   }
 
@@ -164,10 +161,10 @@ run "fleetci_changes_only_the_pools_plugin" {
       "ln -sf /usr/bin/fleeting-plugin-fleetci /usr/bin/fleeting-plugin-fleetci-ci",
       "default_class = \"2vcpu-4gb\"",
       "[classes.2vcpu-4gb]",
-      "name = \"gitlab-runner-ci-asg\"",
+      "name = \"gitlab-runner-ci-asg__RUNNER_COLOR_SUFFIX__\"",
       "connector_config = { arch = \"amd64\", os = \"linux\", timeout = \"5m\", use_external_addr = false, use_static_credentials = false, username = \"ubuntu\" }",
       "connector_config = { arch = \"arm64\", timeout = \"5m\", username = \"ubuntu\" }",
-      "name = \"gitlab-runner-ci-8vcpu-16gb-arm-asg\"",
+      "name = \"gitlab-runner-ci-8vcpu-16gb-arm-asg__RUNNER_COLOR_SUFFIX__\"",
       "[[classes.8vcpu-16gb-arm.policy]]",
       "repos = [\"owner/name\"]",
       "token_file = \"/etc/fleetci/ci-github.token\"",
@@ -184,7 +181,7 @@ run "fleetci_changes_only_the_pools_plugin" {
   }
 
   assert {
-    condition     = length(local.runner_manager_user_data) < 16384
+    condition     = length(aws_launch_template.runner_manager.user_data) * 3 / 4 < 16384
     error_message = "EC2 refuses user data over 16 KB."
   }
 
@@ -258,7 +255,7 @@ run "reuse_for_gitlab_and_github_in_another_pool" {
   }
 
   assert {
-    condition     = length(local.runner_manager_user_data) < 16384
+    condition     = length(aws_launch_template.runner_manager.user_data) * 3 / 4 < 16384
     error_message = "EC2 refuses user data over 16 KB, with two fleetci runners too."
   }
 }
@@ -291,7 +288,7 @@ run "github_refuses_a_pool_that_reuses_vms" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "github_refuses_a_class_that_reuses_vms" {
@@ -324,7 +321,7 @@ run "github_refuses_a_class_that_reuses_vms" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "fleetci_needs_docker_autoscaler" {
@@ -346,7 +343,7 @@ run "fleetci_needs_docker_autoscaler" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "class_names_are_checked" {
@@ -367,7 +364,7 @@ run "class_names_are_checked" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "a_class_needs_an_instance_type" {
@@ -391,7 +388,7 @@ run "a_class_needs_an_instance_type" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "fleetci_on_the_main_runner" {
@@ -416,7 +413,7 @@ run "fleetci_on_the_main_runner" {
   }
 
   assert {
-    condition     = keys(output.pools) == ["amd64"] && keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64", "amd64-8vcpu-16gb"]
+    condition     = keys(output.pools) == ["amd64"] && keys(aws_autoscaling_group.gitlab_runner_instance) == ["amd64", "amd64-8vcpu-16gb", "amd64-8vcpu-16gb/green", "amd64/green"]
     error_message = "fleetci on runner-amd64 adds no runner, only the extra class's group."
   }
 
@@ -436,7 +433,7 @@ run "fleetci_on_the_main_runner" {
       "image = \"class-$${FLEETCI_CLASS}\"",
       "volumes = [\"/cache\"]",
       "ln -sf /usr/bin/fleeting-plugin-fleetci /usr/bin/fleeting-plugin-fleetci-amd64",
-      "name = \"gitlab-runner-amd64-asg\"",
+      "name = \"gitlab-runner-amd64-asg__RUNNER_COLOR_SUFFIX__\"",
       "connector_config = { arch = \"amd64\", os = \"linux\", timeout = \"5m\", use_external_addr = false, use_static_credentials = false, username = \"ubuntu\" }",
       "token_file = \"/etc/fleetci/amd64-github.token\"",
       "fleetci check -config /etc/fleetci/amd64.toml",
@@ -484,7 +481,7 @@ run "github_refuses_the_main_runners_reuse" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "a_repo_is_served_by_one_runner" {
@@ -510,7 +507,7 @@ run "a_repo_is_served_by_one_runner" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "the_main_runner_needs_its_architecture" {

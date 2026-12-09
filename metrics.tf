@@ -25,7 +25,13 @@ locals {
     config = yamlencode({
       global = {
         scrape_interval = local.metrics.scrape_interval
-        external_labels = merge({ runner_manager = format("gitlab-runner-manager-%s", var.environment) }, local.metrics.external_labels)
+        # With blue_green, two Managers ship at once during a handover; the
+        # color tells their series apart.
+        external_labels = merge(
+          { runner_manager = local.manager_name },
+          local.blue_green ? { runner_manager_color = local.color_label } : {},
+          local.metrics.external_labels,
+        )
       }
       scrape_configs = concat(
         [

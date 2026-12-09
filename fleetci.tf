@@ -112,7 +112,7 @@ locals {
     for key, r in local.fleetci_runners : key => merge(
       {
         (local.fleetci_class[key]) = {
-          asg_name              = format("gitlab-runner-%s-asg", key)
+          asg_name              = format("gitlab-runner-%s-asg%s", key, local.color_suffix)
           max_instances         = r.autoscaler.max_instances
           capacity_per_instance = r.autoscaler.capacity_per_instance
           max_use_count         = r.autoscaler.max_use_count
@@ -128,7 +128,7 @@ locals {
       },
       {
         for name, c in r.fleetci.classes : name => {
-          asg_name              = format("gitlab-runner-%s-%s-asg", key, name)
+          asg_name              = format("gitlab-runner-%s-%s-asg%s", key, name, local.color_suffix)
           max_instances         = c.max_instances
           capacity_per_instance = c.capacity_per_instance
           max_use_count         = c.max_use_count
@@ -152,11 +152,11 @@ locals {
   fleetci_runner_override = {
     for key in keys(local.fleetci_runners) : key => {
       plugin = format("/usr/bin/fleeting-plugin-fleetci-%s", key)
-      autoscaler = {
+      autoscaler = merge({
         capacity_per_instance = local.fleetci_runner_slots[key]
         max_use_count         = 0
         max_instances         = 1
-      }
+      }, local.color_autoscaler)
       plugin_config    = { config_file = format("/etc/fleetci/%s.toml", key) }
       connector_config = { timeout = "5m" }
       policy           = []

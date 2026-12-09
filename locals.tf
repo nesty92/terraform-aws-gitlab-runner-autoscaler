@@ -39,11 +39,11 @@ locals {
   plugin_options_by_arch = {
     arm64 = merge(
       { for k, v in var.runner_autoscaler_plugin_options_arm64 : k => v if v != null },
-      { name = try(aws_autoscaling_group.gitlab_runner_instance["arm64"].name, null) }
+      { name = try(format("%s%s", aws_autoscaling_group.gitlab_runner_instance["arm64"].name, local.color_suffix), null) }
     )
     amd64 = merge(
       { for k, v in var.runner_autoscaler_plugin_options_amd64 : k => v if v != null },
-      { name = try(aws_autoscaling_group.gitlab_runner_instance["amd64"].name, null) }
+      { name = try(format("%s%s", aws_autoscaling_group.gitlab_runner_instance["amd64"].name, local.color_suffix), null) }
     )
   }
 
@@ -206,7 +206,7 @@ locals {
         { for k, v in coalesce(pool.docker, {}) : k => v if v != null },
         pool.privileged ? { privileged = true } : {},
       )
-      autoscaler = local.custom_pool_autoscaler_options[key]
+      autoscaler = merge(local.custom_pool_autoscaler_options[key], local.color_autoscaler)
       connector_config = merge(
         { arch = pool.architecture },
         pool.executor == "instance" && pool.privileged ? { username = "root" } : {},
@@ -214,7 +214,7 @@ locals {
       )
       plugin_config = merge(
         { for k, v in pool.plugin : k => v if v != null },
-        { name = format("gitlab-runner-%s-asg", key) },
+        { name = format("gitlab-runner-%s-asg%s", key, local.color_suffix) },
       )
       policy = [for policy in pool.policy : { for k, v in policy : k => v if v != null }]
     }
@@ -292,7 +292,7 @@ locals {
       environment = local.docker_runner_environment
 
       docker           = local.runner_docker_options[arch]
-      autoscaler       = local.runner_autoscaler_options[arch]
+      autoscaler       = merge(local.runner_autoscaler_options[arch], local.color_autoscaler)
       connector_config = local.runner_autoscaler_plugin_connector_options[arch]
       plugin_config    = local.runner_autoscaler_plugin_options[arch]
       policy           = local.runner_autoscaler_policy[arch]
@@ -335,5 +335,18 @@ locals {
     gitlab_runner_version       = var.gitlab_runner_version
     enable_ssm_agent            = var.runner_manager.enable_ssm_agent
     ecr_credential_helper       = var.ecr_job_images != null
+
+    manager_asg    = local.manager_name
+    launch_hook    = local.manager_launch_hook
+    terminate_hook = local.manager_terminate_hook
+    drain_timeout  = var.runner_manager.drain_timeout
+    blue_green     = local.blue_green
+    claim_script   = local.blue_green ? base64encode(file("${path.module}/templates/manager_claim_color.sh")) : ""
+    drain_script   = local.blue_green ? base64encode(file("${path.module}/templates/manager_drain.sh")) : ""
+    # Stopped before a drain, so that none starts gitlab-runner again.
+    drain_stops_first = join(" ", [for runner in try(local.fleetci_manager.runners, []) : format("fleetci-watchdog@%s", runner.key) if runner.watchdog])
+    # A Manager waits this long for a free color: the old one's drain, and
+    # some room.
+    claim_give_up = var.runner_manager.drain_timeout + 600
   })
 }

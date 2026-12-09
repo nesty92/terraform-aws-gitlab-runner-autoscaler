@@ -88,7 +88,17 @@ variable "runner_manager" {
     feature_flags = Extra Runner feature flags set on every [[runners]] entry, merged over the module's FF_USE_FLEETING_ACQUIRE_HEARTBEATS = true. See https://docs.gitlab.com/runner/configuration/feature-flags/
     enable_ssm_agent = Enable and start amazon-ssm-agent on the Runner Manager from its user data.
     ami_id = The AMI the Runner Manager boots from, an x86_64 Amazon Linux 2 image. When null, the latest Amazon Linux 2
-      AMI at plan time, so a newer one replaces the Manager the next time its user data changes.
+      AMI at plan time, so a newer one replaces the Manager the next time it is planned.
+    replacement = How a new Manager takes over from the old one, when the Manager's AMI or user data changes:
+      "blue_green" (default): the new Manager starts first, on the other colour's instance groups, and takes jobs at
+        once; the old one stops taking jobs, finishes its running ones, deletes its instances and only then goes. No
+        job waits and none is interrupted. Every instance group exists twice, the green one empty when unused.
+      "replace": the old Manager goes first and the new one starts after it. The old Manager's running jobs are
+        lost, and jobs wait while no Manager runs.
+    drain_timeout = Seconds a stopping Manager waits for its running jobs before gitlab-runner is killed (systemd's
+      TimeoutStopSec). With blue_green, also how long the old Manager is kept for its jobs. At most 28800.
+    launch_timeout = Seconds a new Manager has to start its runner. A Manager that does not is replaced again, and
+      during a blue_green replacement the old one keeps running.
     metrics = Ship the Manager's metrics to a Prometheus remote-write endpoint, through a Prometheus in agent mode on
       the Manager: gitlab-runner's own (on prometheus_listen_address, or 127.0.0.1:9252 when that is empty) and each
       fleetci runner's (fleetci.metrics_listen, or a port on 127.0.0.1 from 9483 up).
@@ -111,6 +121,9 @@ variable "runner_manager" {
     ami_id                    = optional(string)
     feature_flags             = optional(map(bool), {})
     enable_ssm_agent          = optional(bool, false)
+    replacement               = optional(string, "blue_green")
+    drain_timeout             = optional(number, 7200)
+    launch_timeout            = optional(number, 900)
     metrics = optional(object({
       remote_write = object({
         url           = string
@@ -123,6 +136,23 @@ variable "runner_manager" {
     }))
   })
   default = {}
+
+  validation {
+    condition     = contains(["blue_green", "replace"], var.runner_manager.replacement)
+    error_message = "runner_manager.replacement must be \"blue_green\" or \"replace\"."
+  }
+
+  # The lifecycle hook that keeps a draining Manager lives at most 100
+  # heartbeat timeouts of 300 s; 28800 leaves the drain room to finish.
+  validation {
+    condition     = var.runner_manager.drain_timeout >= 60 && var.runner_manager.drain_timeout <= 28800
+    error_message = "runner_manager.drain_timeout must be between 60 and 28800 seconds."
+  }
+
+  validation {
+    condition     = var.runner_manager.launch_timeout >= 300 && var.runner_manager.launch_timeout <= 7200
+    error_message = "runner_manager.launch_timeout must be between 300 and 7200 seconds."
+  }
 }
 
 variable "ecr_job_images" {

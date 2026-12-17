@@ -169,7 +169,7 @@ run "fleetci_changes_only_the_pools_plugin" {
       "repos = [\"owner/name\"]",
       "token_file = \"/etc/fleetci/ci-github.token\"",
       "fleetci check -config /etc/fleetci/ci.toml",
-      "ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i",
+      "ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart \"systemctl kill --kill-who=main --signal=SIGTERM gitlab-runner; systemctl restart gitlab-runner\"\n",
       "systemctl enable --now fleetci-watchdog@ci",
     ] : strcontains(local.runner_manager_user_data, s)])
     error_message = "The pool's runner uses fleetci's plugin, whose config, symlink, check and watchdog the Manager sets up."

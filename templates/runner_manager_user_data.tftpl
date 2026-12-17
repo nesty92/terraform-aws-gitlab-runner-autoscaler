@@ -128,14 +128,16 @@ rm -rf "$fleetci_tmp"
 install -d -m 700 /etc/fleetci
 
 # gitlab-runner never starts a dead fleeting plugin again: a watchdog per
-# runner restarts gitlab-runner when that runner's plugin has been gone for 30 s
+# runner restarts gitlab-runner when that runner's plugin has been gone for 30 s.
+# SIGTERM first, gitlab-runner's quick shutdown: a plain restart would be the
+# graceful stop below, which takes no jobs for up to its TimeoutStopSec.
 cat > /etc/systemd/system/fleetci-watchdog@.service <<- 'EOF'
 [Unit]
 Description=Restart gitlab-runner when the fleetci plugin of runner-%i is gone
 After=gitlab-runner.service
 
 [Service]
-ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart "systemctl restart gitlab-runner"
+ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart "systemctl kill --kill-who=main --signal=SIGTERM gitlab-runner; systemctl restart gitlab-runner"
 Restart=always
 RestartSec=10
 

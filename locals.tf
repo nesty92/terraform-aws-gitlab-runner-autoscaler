@@ -336,13 +336,16 @@ locals {
     enable_ssm_agent            = var.runner_manager.enable_ssm_agent
     ecr_credential_helper       = var.ecr_job_images != null
 
-    manager_asg    = local.manager_name
-    launch_hook    = local.manager_launch_hook
-    terminate_hook = local.manager_terminate_hook
-    drain_timeout  = var.runner_manager.drain_timeout
-    blue_green     = local.blue_green
-    claim_script   = local.blue_green ? base64encode(file("${path.module}/templates/manager_claim_color.sh")) : ""
-    drain_script   = local.blue_green ? base64encode(file("${path.module}/templates/manager_drain.sh")) : ""
+    manager_asg        = local.manager_name
+    launch_hook        = local.manager_launch_hook
+    launch_timeout     = var.runner_manager.launch_timeout
+    terminate_hook     = local.manager_terminate_hook
+    drain_timeout      = var.runner_manager.drain_timeout
+    blue_green         = local.blue_green
+    claim_script       = local.blue_green ? base64encode(file("${path.module}/templates/manager_claim_color.sh")) : ""
+    drain_script       = base64encode(file("${path.module}/templates/manager_drain.sh"))
+    launch_hook_script = base64encode(file("${path.module}/templates/manager_launch_hook.sh"))
+    restart_script     = base64encode(file("${path.module}/templates/manager_restart_runner.sh"))
     # Stopped before a drain, so that none starts gitlab-runner again.
     drain_stops_first = join(" ", [for runner in try(local.fleetci_manager.runners, []) : format("fleetci-watchdog@%s", runner.key) if runner.watchdog])
     # A Manager waits this long for a free color: the old one's drain, and

@@ -74,9 +74,9 @@ run "blue_green_by_default" {
       one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).name == "runner-started" &&
       one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).lifecycle_transition == "autoscaling:EC2_INSTANCE_LAUNCHING" &&
       one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).default_result == "ABANDON" &&
-      one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).heartbeat_timeout == 900
+      one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).heartbeat_timeout == 600
     )
-    error_message = "A new Manager is in service only once its runner has started, and is abandoned after launch_timeout."
+    error_message = "A new Manager is in service only once its runner has started, and is abandoned when its heartbeats stop."
   }
 
   assert {
@@ -108,7 +108,8 @@ run "blue_green_by_default" {
       "KillSignal=SIGQUIT\nKillMode=mixed\nTimeoutStopSec=7200\n",
       "ExecStart=/usr/local/bin/gitlab-runner-drain gitlab-runner-manager-test runner-drained\n",
       "systemctl enable --now gitlab-runner-drain",
-      "--lifecycle-hook-name \"runner-started\" --instance-id \"$instance_id\" --lifecycle-action-result CONTINUE",
+      "/usr/local/bin/gitlab-runner-launch-hook \"gitlab-runner-manager-test\" \"runner-started\" keep 900 ",
+      "/usr/local/bin/gitlab-runner-launch-hook \"gitlab-runner-manager-test\" \"runner-started\" complete\n",
     ] : strcontains(local.runner_manager_user_data, s)])
     error_message = "The Manager claims a color, names that color's groups, drains on termination and goes in service once its runner runs."
   }
@@ -154,14 +155,20 @@ run "replace" {
   assert {
     condition = (
       !strcontains(local.runner_manager_user_data, "claim-color") &&
-      !strcontains(local.runner_manager_user_data, "gitlab-runner-drain") &&
       !strcontains(local.runner_manager_user_data, "__RUNNER_COLOR") &&
-      !strcontains(local.runner_manager_user_data, "delete_instances_on_shutdown") &&
       strcontains(local.runner_manager_user_data, "name = \"gitlab-runner-amd64-asg\"") &&
       strcontains(local.runner_manager_user_data, "KillSignal=SIGQUIT") &&
-      strcontains(local.runner_manager_user_data, "--lifecycle-hook-name \"runner-started\"")
+      strcontains(local.runner_manager_user_data, "\"runner-started\" complete\n")
     )
     error_message = "replace names the groups as they are and still stops the runner gracefully and completes the launch hook."
+  }
+
+  assert {
+    condition = (
+      strcontains(local.runner_manager_user_data, "systemctl enable --now gitlab-runner-drain\n") &&
+      strcontains(local.runner_manager_user_data, "delete_instances_on_shutdown = true")
+    )
+    error_message = "A Manager started with replace drains and empties its groups when a switch to blue_green replaces it."
   }
 
   assert {
@@ -174,16 +181,38 @@ run "timeouts_reach_the_manager" {
   command = plan
 
   variables {
-    runner_manager = { drain_timeout = 3600, launch_timeout = 600 }
+    runner_manager = { drain_timeout = 3600, launch_timeout = 1200 }
   }
 
   assert {
     condition = (
       strcontains(local.runner_manager_user_data, "TimeoutStopSec=3600\n") &&
       strcontains(local.runner_manager_user_data, "\"runner-started\" 4200)") &&
-      one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).heartbeat_timeout == 600
+      strcontains(local.runner_manager_user_data, "\"runner-started\" keep 1200 ")
     )
-    error_message = "drain_timeout is systemd's stop timeout, plus ten minutes how long a new Manager waits for a color; launch_timeout is the launch hook's."
+    error_message = "drain_timeout is systemd's stop timeout, plus ten minutes how long a new Manager waits for a color; launch_timeout is how long the Manager keeps its launch hook."
+  }
+
+  # The provider recreates the whole group when the hook in it changes.
+  assert {
+    condition     = one(aws_autoscaling_group.runner_manager.initial_lifecycle_hook).heartbeat_timeout == 600
+    error_message = "launch_timeout must not reach initial_lifecycle_hook: changing it would recreate the Manager's group."
+  }
+}
+
+run "the_runner_starts_once_nothing_else_can_fail" {
+  command = plan
+
+  variables {
+    runner_manager = { enable_ssm_agent = true }
+  }
+
+  assert {
+    condition = can(regex(
+      "(?s)gitlab-runner verify\n.*amazon-ssm-agent\n.*systemctl restart gitlab-runner\n.*\"runner-started\" complete\n$",
+      local.runner_manager_user_data
+    ))
+    error_message = "A Manager whose user data fails after the runner took jobs is terminated with them."
   }
 }
 

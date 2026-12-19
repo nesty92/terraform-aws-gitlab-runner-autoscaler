@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs the Manager's color claim and drain scripts against stubbed curl, aws,
-# systemctl, date and sleep.
+# Runs the Manager's launch hook, color claim, drain and restart scripts
+# against stubbed curl, aws, systemctl, date and sleep.
 #
 # usage: bash -e tests/scripts/manager_scripts_test.sh
 #
@@ -11,6 +11,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 claim="$root/templates/manager_claim_color.sh"
 drain="$root/templates/manager_drain.sh"
+launch="$root/templates/manager_launch_hook.sh"
+restart="$root/templates/manager_restart_runner.sh"
 failures=0
 
 # A fresh directory of stubs per case. Each stub logs its arguments to calls
@@ -20,6 +22,8 @@ failures=0
 #   state      the target lifecycle states the metadata service gives, one per call
 #   active     the states systemctl is-active gives, one per call
 #   complete   "fail" makes complete-lifecycle-action fail
+#   complete.fails  how many complete-lifecycle-action calls fail first
+#   pids       the MainPIDs systemctl show gives, one per call
 #   imds.fails how many metadata calls fail first
 setup() {
   dir=$(mktemp -d)
@@ -61,7 +65,10 @@ case "$1 $2" in
       echo $(( $(cat "$d/tag.fails") - 1 )) >"$d/tag.fails"; exit 255
     fi ;;
   "autoscaling complete-lifecycle-action")
-    [[ -f "$d/complete" ]] && exit 255 ;;
+    [[ -f "$d/complete" ]] && exit 255
+    if [[ -f "$d/complete.fails" ]] && (( $(cat "$d/complete.fails") > 0 )); then
+      echo $(( $(cat "$d/complete.fails") - 1 )) >"$d/complete.fails"; exit 255
+    fi ;;
 esac
 exit 0
 EOF
@@ -75,6 +82,9 @@ if [[ $1 == is-active ]]; then
   s=$(sed -n "${n}p" "$d/active"); [[ -n $s ]] || s=$(tail -1 "$d/active")
   echo "$s"
   [[ $s == active ]]
+elif [[ $1 == show ]]; then
+  n=$(($(cat "$d/count.pids" 2>/dev/null || echo 0) + 1)); echo $n >"$d/count.pids"
+  p=$(sed -n "${n}p" "$d/pids"); echo "MainPID=${p:-$(tail -1 "$d/pids")}"
 fi
 EOF
 
@@ -145,13 +155,48 @@ setup
 : >"$dir/held.1"
 echo 2 >"$dir/tag.fails"
 out=$(run "$claim" mgr runner-started 7800)
-check "a failed tag is retried" '[[ $out == blue ]] && [[ $(calls create-tags) == 3 ]]'
+check "a failed tag is retried, keeping the launch hook" '[[ $out == blue ]] && [[ $(calls create-tags) == 3 ]] && [[ $(calls record-lifecycle-action-heartbeat) == 2 ]]'
 
 setup
 : >"$dir/held.1"
 echo 2 >"$dir/imds.fails"
 out=$(run "$claim" mgr runner-started 7800)
 check "the instance id is read again when the metadata service fails" '[[ $out == blue ]] && grep -q "create-tags --resources i-self" "$dir/calls"'
+
+# --- launch hook -------------------------------------------------------------
+
+setup
+rc=0
+run "$launch" mgr runner-started keep 350 || rc=$?
+check "a starting Manager keeps its launch hook, then is abandoned after launch_timeout" \
+  '[[ $rc == 0 ]] && [[ $(calls "record-lifecycle-action-heartbeat --auto-scaling-group-name mgr --lifecycle-hook-name runner-started --instance-id i-self") == 3 ]] && [[ $(calls "--lifecycle-action-result ABANDON") == 1 ]] && [[ $(calls CONTINUE) == 0 ]]'
+
+setup
+echo 4 >"$dir/complete.fails"
+rc=0
+run "$launch" mgr runner-started complete || rc=$?
+check "completing the launch is tried again while AWS fails" '[[ $rc == 0 ]] && [[ $(calls "--lifecycle-action-result CONTINUE") == 5 ]]'
+
+# --- restart -----------------------------------------------------------------
+
+setup
+printf '42\n42\n42\n0\n' >"$dir/pids"
+rc=0
+run "$restart" || rc=$?
+check "a watchdog's restart waits until SIGTERM has ended the runner" \
+  '[[ $rc == 0 ]] && [[ "$(grep -v "^sleep" "$dir/calls" | cut -d" " -f2 | tr "\n" " ")" == "show kill show show show restart " ]] && grep -q "kill --kill-who=main --signal=SIGTERM gitlab-runner" "$dir/calls"'
+
+setup
+echo 42 >"$dir/pids"
+rc=0
+run "$restart" || rc=$?
+check "a runner that does not end is restarted anyway" '[[ $rc == 0 ]] && [[ $(calls "systemctl restart gitlab-runner") == 1 ]] && [[ $(calls "systemctl show") == 91 ]]'
+
+setup
+echo 0 >"$dir/pids"
+rc=0
+run "$restart" || rc=$?
+check "a runner that is not running is only started" '[[ $rc == 0 ]] && [[ $(calls "systemctl kill") == 0 ]] && [[ $(calls "systemctl restart") == 1 ]]'
 
 # --- drain -------------------------------------------------------------------
 

@@ -24,10 +24,10 @@ locals {
   color_suffix = local.blue_green ? "__RUNNER_COLOR_SUFFIX__" : ""
   color_label  = "__RUNNER_COLOR__"
 
-  # Every [[runners]] entry's [runners.autoscaler] with blue_green: a draining
-  # Manager deletes its instances after its last job, so the color it leaves
-  # is empty for the next Manager.
-  color_autoscaler = local.blue_green ? { delete_instances_on_shutdown = true } : {}
+  # Every [[runners]] entry's [runners.autoscaler]: a draining Manager deletes
+  # its instances after its last job, so the color it leaves is empty for the
+  # next Manager. With replace too: a later switch to blue_green drains it.
+  color_autoscaler = { delete_instances_on_shutdown = true }
 
   # Every instance group, keyed as in state: blue keeps the pool's own key,
   # green is <key>/green.
@@ -133,7 +133,7 @@ resource "aws_autoscaling_group" "runner_manager" {
   desired_capacity  = 1
   health_check_type = "EC2"
   # The first Manager is in service once its runner has started.
-  wait_for_capacity_timeout = format("%ds", var.runner_manager.launch_timeout + 300)
+  wait_for_capacity_timeout = format("%ds", var.runner_manager.launch_timeout + 600)
 
   launch_template {
     id      = aws_launch_template.runner_manager.id
@@ -141,13 +141,15 @@ resource "aws_autoscaling_group" "runner_manager" {
   }
 
   # A Manager is in service once its user data has started gitlab-runner and
-  # completed this hook. One that has not by launch_timeout is abandoned, and
-  # a refresh that started it stops with the old Manager still in service.
+  # completed this hook. One that has not by launch_timeout is abandoned. The
+  # Manager itself keeps that time, with heartbeats: the provider recreates the
+  # group when anything in this block changes, so nothing here is a variable.
+  # With blue_green the old Manager stays in service after an abandoned launch.
   initial_lifecycle_hook {
     name                 = local.manager_launch_hook
     lifecycle_transition = "autoscaling:EC2_INSTANCE_LAUNCHING"
     default_result       = "ABANDON"
-    heartbeat_timeout    = var.runner_manager.launch_timeout
+    heartbeat_timeout    = 600
   }
 
   # blue_green replaces an unhealthy Manager the same way as a refresh does:
@@ -197,6 +199,11 @@ resource "aws_autoscaling_lifecycle_hook" "runner_manager_drained" {
   lifecycle_transition   = "autoscaling:EC2_INSTANCE_TERMINATING"
   default_result         = "CONTINUE"
   heartbeat_timeout      = 300
+
+  # A recreated group keeps its name but loses its hooks.
+  lifecycle {
+    replace_triggered_by = [aws_autoscaling_group.runner_manager.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "runner_manager_lifecycle" {

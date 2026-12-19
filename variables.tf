@@ -97,7 +97,7 @@ variable "runner_manager" {
         lost, and jobs wait while no Manager runs.
     drain_timeout = Seconds a stopping Manager waits for its running jobs before gitlab-runner is killed (systemd's
       TimeoutStopSec). With blue_green, also how long the old Manager is kept for its jobs. At most 28800.
-    launch_timeout = Seconds a new Manager has to start its runner. A Manager that does not is replaced again, and
+    launch_timeout = Seconds a new Manager has to start its runner. A Manager that does not is abandoned and another is tried, and
       during a blue_green replacement the old one keeps running.
     metrics = Ship the Manager's metrics to a Prometheus remote-write endpoint, through a Prometheus in agent mode on
       the Manager: gitlab-runner's own (on prometheus_listen_address, or 127.0.0.1:9252 when that is empty) and each

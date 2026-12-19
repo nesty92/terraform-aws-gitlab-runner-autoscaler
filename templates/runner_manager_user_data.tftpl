@@ -1,5 +1,18 @@
 #!/bin/bash -e
 
+# The launch lifecycle hook is kept alive while this script runs, for
+# launch_timeout at most. If the script fails, the hook runs out
+echo '${launch_hook_script}' | base64 -d > /usr/local/bin/gitlab-runner-launch-hook
+chmod 755 /usr/local/bin/gitlab-runner-launch-hook
+launch_keeper=""
+stop_launch_keeper() { if [[ -n "$launch_keeper" ]]; then kill "$launch_keeper" 2>/dev/null || true; fi; }
+keep_launch_hook() {
+    AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-launch-hook "${manager_asg}" "${launch_hook}" keep ${launch_timeout} </dev/null >>/var/log/gitlab-runner-launch-hook.log 2>&1 &
+    launch_keeper=$!
+}
+trap stop_launch_keeper EXIT
+keep_launch_hook
+
 # Install additional programs needed by the scripts
 for i in {1..7}
 do
@@ -39,7 +52,11 @@ systemctl stop gitlab-runner
 # Manager holds, and its configuration names that color's groups
 echo '${claim_script}' | base64 -d > /usr/local/bin/gitlab-runner-claim-color
 chmod 755 /usr/local/bin/gitlab-runner-claim-color
+# The claim keeps the hook itself: it may wait for a color longer than
+# launch_timeout, which starts again after it
+stop_launch_keeper
 color=$(AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-claim-color "${manager_asg}" "${launch_hook}" ${claim_give_up})
+keep_launch_hook
 color_suffix=""
 if [[ "$color" == "green" ]]; then color_suffix="-green"; fi
 echo "This Manager runs the $color instance groups"
@@ -129,15 +146,15 @@ install -d -m 700 /etc/fleetci
 
 # gitlab-runner never starts a dead fleeting plugin again: a watchdog per
 # runner restarts gitlab-runner when that runner's plugin has been gone for 30 s.
-# SIGTERM first, gitlab-runner's quick shutdown: a plain restart would be the
-# graceful stop below, which takes no jobs for up to its TimeoutStopSec.
+echo '${restart_script}' | base64 -d > /usr/local/bin/gitlab-runner-restart
+chmod 755 /usr/local/bin/gitlab-runner-restart
 cat > /etc/systemd/system/fleetci-watchdog@.service <<- 'EOF'
 [Unit]
 Description=Restart gitlab-runner when the fleetci plugin of runner-%i is gone
 After=gitlab-runner.service
 
 [Service]
-ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart "systemctl kill --kill-who=main --signal=SIGTERM gitlab-runner; systemctl restart gitlab-runner"
+ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart /usr/local/bin/gitlab-runner-restart
 Restart=always
 RestartSec=10
 
@@ -218,9 +235,9 @@ KillSignal=SIGQUIT
 KillMode=mixed
 TimeoutStopSec=${drain_timeout}
 EOF
-%{ if blue_green ~}
 
-# Drains this Manager when its Auto Scaling group terminates it
+# Drains this Manager when its Auto Scaling group terminates it. With replace
+# too, where no hook holds it: a later switch to blue_green drains this Manager
 echo '${drain_script}' | base64 -d > /usr/local/bin/gitlab-runner-drain
 chmod 755 /usr/local/bin/gitlab-runner-drain
 cat > /etc/systemd/system/gitlab-runner-drain.service <<- EOF
@@ -236,22 +253,13 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-%{ endif ~}
 
 systemctl daemon-reload
-systemctl restart gitlab-runner
 systemctl enable gitlab-runner
-%{ for runner in try(fleetci.runners, []) ~}
-%{ if runner.watchdog ~}
-systemctl enable --now fleetci-watchdog@${runner.key}
-%{ endif ~}
-%{ endfor ~}
 %{ if prometheus_agent != null ~}
 systemctl enable --now prometheus-agent
 %{ endif ~}
-%{ if blue_green ~}
 systemctl enable --now gitlab-runner-drain
-%{ endif ~}
 
 # Verify the runner is registered
 gitlab-runner verify
@@ -261,8 +269,14 @@ gitlab-runner verify
 systemctl enable --now amazon-ssm-agent
 %{ endif ~}
 
+# Last, once nothing else can fail: the runner takes jobs from here on, and a
+# Manager that never completes its launch hook is terminated with them
+systemctl restart gitlab-runner
+%{ for runner in try(fleetci.runners, []) ~}
+%{ if runner.watchdog ~}
+systemctl enable --now fleetci-watchdog@${runner.key}
+%{ endif ~}
+%{ endfor ~}
+
 # The runner has started: this Manager goes in service
-imds_token=$(curl -sSf -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
-instance_id=$(curl -sSf -H "X-aws-ec2-metadata-token: $imds_token" http://169.254.169.254/latest/meta-data/instance-id)
-aws autoscaling complete-lifecycle-action --region ${aws_region} --auto-scaling-group-name "${manager_asg}" \
-    --lifecycle-hook-name "${launch_hook}" --instance-id "$instance_id" --lifecycle-action-result CONTINUE
+AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-launch-hook "${manager_asg}" "${launch_hook}" complete

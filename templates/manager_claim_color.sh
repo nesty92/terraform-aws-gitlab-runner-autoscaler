@@ -34,6 +34,11 @@ fi
 deadline=$(($(date +%s) + give_up))
 color=""
 
+heartbeat() {
+  aws autoscaling record-lifecycle-action-heartbeat --auto-scaling-group-name "$asg" \
+    --lifecycle-hook-name "$hook" --instance-id "$self" >/dev/null 2>&1 || true
+}
+
 while [[ -z "$color" ]]; do
   if held=$(aws ec2 describe-instances \
     --filters "Name=tag:aws:autoscaling:groupName,Values=$asg" "Name=instance-state-name,Values=pending,running" \
@@ -64,8 +69,7 @@ while [[ -z "$color" ]]; do
     color=blue
     break
   fi
-  aws autoscaling record-lifecycle-action-heartbeat --auto-scaling-group-name "$asg" \
-    --lifecycle-hook-name "$hook" --instance-id "$self" >/dev/null 2>&1 || true
+  heartbeat
   sleep 30
 done
 
@@ -74,6 +78,7 @@ until aws ec2 create-tags --resources "$self" --tags "Key=$tag,Value=$color" >/d
     echo "could not tag this Manager $color; a Manager starting next may take $color too" >&2
     break
   fi
+  heartbeat
   sleep 10
 done
 

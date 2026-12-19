@@ -1,5 +1,18 @@
 #!/bin/bash -e
 
+# The launch lifecycle hook is kept alive while this script runs, for
+# launch_timeout at most. If the script fails, the hook runs out
+echo '${launch_hook_script}' | base64 -d > /usr/local/bin/gitlab-runner-launch-hook
+chmod 755 /usr/local/bin/gitlab-runner-launch-hook
+launch_keeper=""
+stop_launch_keeper() { if [[ -n "$launch_keeper" ]]; then kill "$launch_keeper" 2>/dev/null || true; fi; }
+keep_launch_hook() {
+    AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-launch-hook "${manager_asg}" "${launch_hook}" keep ${launch_timeout} </dev/null >>/var/log/gitlab-runner-launch-hook.log 2>&1 &
+    launch_keeper=$!
+}
+trap stop_launch_keeper EXIT
+keep_launch_hook
+
 # Install additional programs needed by the scripts
 for i in {1..7}
 do
@@ -33,6 +46,24 @@ fi
 
 # Stop the gitlab-runner service until it is configured
 systemctl stop gitlab-runner
+%{ if blue_green ~}
+
+# This Manager takes the color of instance groups that no other running
+# Manager holds, and its configuration names that color's groups
+echo '${claim_script}' | base64 -d > /usr/local/bin/gitlab-runner-claim-color
+chmod 755 /usr/local/bin/gitlab-runner-claim-color
+# The claim keeps the hook itself: it may wait for a color longer than
+# launch_timeout, which starts again after it
+stop_launch_keeper
+color=$(AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-claim-color "${manager_asg}" "${launch_hook}" ${claim_give_up})
+keep_launch_hook
+color_suffix=""
+if [[ "$color" == "green" ]]; then color_suffix="-green"; fi
+echo "This Manager runs the $color instance groups"
+apply_color() { sed -i "s/__RUNNER_COLOR_SUFFIX__/$color_suffix/g; s/__RUNNER_COLOR__/$color/g" "$@"; }
+%{ else ~}
+apply_color() { :; }
+%{ endif ~}
 
 # Configure the gitlab-runner. The heredoc is quoted so the shell writes the
 # config as rendered: a value may name a variable the runner expands for each
@@ -44,6 +75,7 @@ cat > /etc/gitlab-runner/config.toml <<- 'EOF'
 ${runners_config}
 
 EOF
+apply_color /etc/gitlab-runner/config.toml
 
 %{ for token in runner_tokens ~}
 
@@ -84,6 +116,7 @@ cat >> /etc/gitlab-runner/config.toml <<- 'EOF'
 ${pool.config}
 EOF
     sed -i.bak "s/${pool.placeholder}/$token/g" /etc/gitlab-runner/config.toml
+    apply_color /etc/gitlab-runner/config.toml
 %{ if pool.on_invalid_token == "fail" ~}
 else
     echo "Invalid token for runner pool ${pool.key}"
@@ -112,14 +145,16 @@ rm -rf "$fleetci_tmp"
 install -d -m 700 /etc/fleetci
 
 # gitlab-runner never starts a dead fleeting plugin again: a watchdog per
-# runner restarts gitlab-runner when that runner's plugin has been gone for 30 s
+# runner restarts gitlab-runner when that runner's plugin has been gone for 30 s.
+echo '${restart_script}' | base64 -d > /usr/local/bin/gitlab-runner-restart
+chmod 755 /usr/local/bin/gitlab-runner-restart
 cat > /etc/systemd/system/fleetci-watchdog@.service <<- 'EOF'
 [Unit]
 Description=Restart gitlab-runner when the fleetci plugin of runner-%i is gone
 After=gitlab-runner.service
 
 [Service]
-ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart "systemctl restart gitlab-runner"
+ExecStart=/usr/bin/fleetci watchdog -plugin /usr/bin/fleeting-plugin-fleetci-%i -restart /usr/local/bin/gitlab-runner-restart
 Restart=always
 RestartSec=10
 
@@ -135,6 +170,7 @@ cat > /etc/fleetci/${runner.key}.toml <<- 'EOF'
 ${runner.toml}
 EOF
 chmod 600 /etc/fleetci/${runner.key}.toml
+apply_color /etc/fleetci/${runner.key}.toml
 %{ if runner.github_token != null ~}
 token=$(aws ssm get-parameters --names "${runner.github_token.name}" --with-decryption --region "${runner.github_token.region}" | jq -r ".Parameters | .[0] | .Value")
 if [[ "$token" == "null" ]]
@@ -169,6 +205,7 @@ install -d -m 750 -o prometheus-agent -g prometheus-agent /var/lib/prometheus-ag
 cat > /etc/prometheus-agent.yml <<- 'EOF'
 ${prometheus_agent.config}
 EOF
+apply_color /etc/prometheus-agent.yml
 
 cat > /etc/systemd/system/prometheus-agent.service <<- 'EOF'
 [Unit]
@@ -188,27 +225,58 @@ EOF
 %{ endif ~}
 
 mkdir -p /etc/systemd/system/gitlab-runner.service.d
-# Set the AWS default region to the region of the instance
+# The AWS default region is the instance's. Stopping the runner is a graceful
+# shutdown: SIGQUIT to the runner alone, which takes no more jobs and exits
+# after its running ones; the fleeting plugins it drives stay up until then.
 cat > /etc/systemd/system/gitlab-runner.service.d/override.conf <<- EOF
 [Service]
 Environment="AWS_DEFAULT_REGION=${aws_region}"
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=${drain_timeout}
+EOF
+
+# Drains this Manager when its Auto Scaling group terminates it. With replace
+# too, where no hook holds it: a later switch to blue_green drains this Manager
+echo '${drain_script}' | base64 -d > /usr/local/bin/gitlab-runner-drain
+chmod 755 /usr/local/bin/gitlab-runner-drain
+cat > /etc/systemd/system/gitlab-runner-drain.service <<- EOF
+[Unit]
+Description=Drain gitlab-runner when the Auto Scaling group terminates this Manager
+
+[Service]
+Environment="AWS_DEFAULT_REGION=${aws_region}"
+ExecStart=/usr/local/bin/gitlab-runner-drain ${manager_asg} ${terminate_hook}%{ if drain_stops_first != "" } ${drain_stops_first}%{ endif }
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl restart gitlab-runner
 systemctl enable gitlab-runner
+%{ if prometheus_agent != null ~}
+systemctl enable --now prometheus-agent
+%{ endif ~}
+systemctl enable --now gitlab-runner-drain
+
+# Verify the runner is registered
+gitlab-runner verify
+%{ if enable_ssm_agent ~}
+
+# Enable SSM Agent
+systemctl enable --now amazon-ssm-agent
+%{ endif ~}
+
+# Last, once nothing else can fail: the runner takes jobs from here on, and a
+# Manager that never completes its launch hook is terminated with them
+systemctl restart gitlab-runner
 %{ for runner in try(fleetci.runners, []) ~}
 %{ if runner.watchdog ~}
 systemctl enable --now fleetci-watchdog@${runner.key}
 %{ endif ~}
 %{ endfor ~}
-%{ if prometheus_agent != null ~}
-systemctl enable --now prometheus-agent
-%{ endif ~}
 
-# Verify the runner is registered
-gitlab-runner verify%{ if enable_ssm_agent }
-
-# Enable SSM Agent
-systemctl enable --now amazon-ssm-agent
-%{ endif ~}
+# The runner has started: this Manager goes in service
+AWS_DEFAULT_REGION=${aws_region} /usr/local/bin/gitlab-runner-launch-hook "${manager_asg}" "${launch_hook}" complete

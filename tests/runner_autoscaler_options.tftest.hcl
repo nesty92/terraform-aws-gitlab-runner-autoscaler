@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -53,7 +50,7 @@ run "partial_options_keep_the_documented_defaults" {
   }
 
   assert {
-    condition     = strcontains(local.runner_manager_user_data, "capacity_per_instance = 1\n      max_instances = 2\n      max_use_count = 1\n")
+    condition     = strcontains(local.runner_manager_user_data, "capacity_per_instance = 1\n      delete_instances_on_shutdown = true\n      max_instances = 2\n      max_use_count = 1\n")
     error_message = "The runner gets the given max_use_count and the defaults for the rest."
   }
 }

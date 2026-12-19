@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -44,12 +41,7 @@ run "manager_user_data_is_gzipped" {
   command = apply
 
   assert {
-    condition     = aws_instance.runner_manager.user_data == null
-    error_message = "The Manager's script goes in user_data_base64 only."
-  }
-
-  assert {
-    condition     = aws_instance.runner_manager.user_data_base64 == base64gzip(local.runner_manager_user_data)
+    condition     = aws_launch_template.runner_manager.user_data == base64gzip(local.runner_manager_user_data)
     error_message = "The Manager's user data is its first-boot script, gzipped."
   }
 

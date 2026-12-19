@@ -1,5 +1,6 @@
-output "runner_manager_id" {
-  value = aws_instance.runner_manager.id
+output "runner_manager_asg_name" {
+  description = "The Runner Manager's Auto Scaling group. Replace the Manager by hand with an instance refresh of it."
+  value       = aws_autoscaling_group.runner_manager.name
 }
 
 output "auto_scaling_group_ids" {
@@ -11,11 +12,12 @@ output "launch_template_ids" {
 }
 
 output "pools" {
-  description = "Every runner pool, the per-architecture ones included, keyed as in config.toml: its Auto Scaling group, launch template and runner name."
+  description = "Every runner pool, the per-architecture ones included, keyed as in config.toml: its Auto Scaling group (blue), its green one (null with replacement = \"replace\"), launch template and runner name."
   value = {
     for key in concat(var.architectures, local.pool_keys) : key => {
       asg_name           = aws_autoscaling_group.gitlab_runner_instance[key].name
       asg_arn            = aws_autoscaling_group.gitlab_runner_instance[key].arn
+      green_asg_name     = try(aws_autoscaling_group.gitlab_runner_instance[format("%s/green", key)].name, null)
       launch_template_id = aws_launch_template.gitlab_runner_instance[key].id
       runner_name        = format("runner-%s", key)
     }

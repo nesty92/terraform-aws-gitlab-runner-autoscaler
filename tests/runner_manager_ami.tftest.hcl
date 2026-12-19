@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -49,7 +46,7 @@ run "latest_amazon_linux_2_by_default" {
   }
 
   assert {
-    condition     = aws_instance.runner_manager.ami == "ami-latest"
+    condition     = aws_launch_template.runner_manager.image_id == "ami-latest"
     error_message = "With no ami_id the Manager boots the latest Amazon Linux 2 AMI."
   }
 }
@@ -64,7 +61,7 @@ run "pinned_ami" {
   }
 
   assert {
-    condition     = aws_instance.runner_manager.ami == "ami-pinned"
+    condition     = aws_launch_template.runner_manager.image_id == "ami-pinned"
     error_message = "A pinned ami_id is the AMI the Manager boots from."
   }
 

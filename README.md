@@ -345,7 +345,7 @@ This module is licensed under the Apache License. See the [LICENSE](./LICENSE) f
 
 | Name | Version |
 |------|---------|
-| <a name="provider_aws"></a> [aws](#provider\_aws) | 6.75.0 |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | >= 5.32 |
 
 ## Modules
 

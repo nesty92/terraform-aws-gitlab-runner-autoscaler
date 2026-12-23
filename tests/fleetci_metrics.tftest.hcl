@@ -20,9 +20,6 @@ mock_provider "aws" {
   mock_resource "aws_launch_template" {
     defaults = { id = "lt-0123456789abcdef0", latest_version = 1, arn = "arn:aws:ec2:us-west-2:111122223333:launch-template/lt" }
   }
-  mock_resource "aws_instance" {
-    defaults = { arn = "arn:aws:ec2:us-west-2:111122223333:instance/i" }
-  }
 }
 
 variables {
@@ -113,7 +110,7 @@ run "an_unnamed_class_cant_take_an_extra_class_name" {
     }
   }
 
-  expect_failures = [aws_instance.runner_manager]
+  expect_failures = [aws_launch_template.runner_manager]
 }
 
 run "without_metrics_fleetci_serves_none_and_nothing_ships" {
@@ -184,7 +181,7 @@ run "metrics_ship_gitlab_runner_and_fleetci_to_amp" {
   assert {
     condition = (
       yamldecode(local.prometheus_agent.config).remote_write[0].sigv4.region == "us-west-2" &&
-      yamldecode(local.prometheus_agent.config).global.external_labels == { runner_manager = "gitlab-runner-manager-test", environment = "ci" } &&
+      yamldecode(local.prometheus_agent.config).global.external_labels == { runner_manager = "gitlab-runner-manager-test", runner_manager_color = "__RUNNER_COLOR__", environment = "ci" } &&
       [for c in yamldecode(local.prometheus_agent.config).scrape_configs : c.job_name] == ["gitlab-runner", "prometheus-agent", "fleetci"] &&
       yamldecode(local.prometheus_agent.config).scrape_configs[2].static_configs == [{ targets = ["127.0.0.1:9483"], labels = { runner = "runner-amd64" } }]
     )

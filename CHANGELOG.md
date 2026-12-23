@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.0.0](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/compare/4.1.0...5.0.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* aws_instance.runner_manager becomes an Auto Scaling group with a launch template, which replaces the Manager once on upgrade. The runner_manager_id output is removed in favor of runner_manager_asg_name. With blue_green, every instance group gets a green twin. The AWS provider must be 5.32 or later.
+
+### Features
+
+* replace the Runner Manager without interrupting or holding jobs ([#71](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/issues/71)) ([ea6c955](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/commit/ea6c955f4beb0c57075429995bfeeb2847059220))
+
+
+### Bug Fixes
+
+* gzip the Manager's user data, which outgrows EC2's 16 KB limit ([#70](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/issues/70)) ([ed2bcc6](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/commit/ed2bcc6d2078b294a7662cbe72140e5b4d83bc41))
+
 ## [4.1.0](https://github.com/nesty92/terraform-aws-gitlab-runner-autoscaler/compare/4.0.0...4.1.0) (2026-11-20)
 
 
